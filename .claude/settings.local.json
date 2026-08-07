@@ -1,0 +1,28 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python3 -c \"import openpyxl; print\\('openpyxl', openpyxl.__version__\\)\")",
+      "Bash(python3 -c \"import PySide6; print\\('PySide6', PySide6.__version__\\)\")",
+      "Bash(ls /opt/homebrew/bin/python3* /usr/local/bin/python3* 2>/dev/null; which -a python3.12 python3.13 python3.11 uv pyenv 2>/dev/null)",
+      "Bash(python3 -c ' *)",
+      "Bash(python3 -m venv .venv)",
+      "Bash(.venv/bin/python -m pip install --quiet --upgrade pip)",
+      "Bash(.venv/bin/python -m pip install --quiet openpyxl)",
+      "Bash(.venv/bin/python -c \"import openpyxl;print\\('ok',openpyxl.__version__\\)\")",
+      "Bash(.venv/bin/python -)",
+      "Bash(.venv/bin/python -m pip install --quiet PySide6 pytest)",
+      "Bash(.venv/bin/python -c \"import PySide6,pytest;print\\('PySide6',PySide6.__version__,'pytest',pytest.__version__\\)\")",
+      "Bash(QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -q)",
+      "Bash(QT_QPA_PLATFORM=offscreen .venv/bin/python -)",
+      "Bash(QT_QPA_PLATFORM=offscreen /Users/wh0anni/Documents/claude_code/medicin-label-printer/.venv/bin/python -c ' *)",
+      "Bash(qlmanage -t -s 900 -o . print_test.pdf)",
+      "Bash(.venv/bin/python -m pip install --quiet pyinstaller)",
+      "Bash(.venv/bin/python -m PyInstaller --noconfirm --clean --distpath /private/tmp/claude-501/-Users-wh0anni-Documents-claude-code-medicin-label-printer/c3892459-c4be-471c-baee-249a36b72071/scratchpad/dist --workpath /private/tmp/claude-501/-Users-wh0anni-Documents-claude-code-medicin-label-printer/c3892459-c4be-471c-baee-249a36b72071/scratchpad/build label_printer.spec)",
+      "Bash(QT_QPA_PLATFORM=offscreen timeout 15 ./통조제라벨출력)",
+      "Bash(.venv/bin/python -m pip install --quiet pyflakes)",
+      "Bash(.venv/bin/python -m pyflakes main.py src tests)",
+      "Bash(QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest)",
+      "Bash(file *.bat)"
+    ]
+  }
+}

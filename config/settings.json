@@ -1,0 +1,36 @@
+{
+  "label_width_mm": 45,
+  "label_height_mm": 34,
+  "margin_top_mm": 2,
+  "margin_right_mm": 2,
+  "margin_bottom_mm": 2,
+  "margin_left_mm": 2,
+  "offset_x_mm": 0,
+  "offset_y_mm": 0,
+  "copies": 1,
+  "daily_dose_count": 3,
+  "font_family": "Malgun Gothic",
+  "font_family_fallbacks": [
+    "Malgun Gothic",
+    "맑은 고딕",
+    "Apple SD Gothic Neo",
+    "Noto Sans KR",
+    "NanumGothic",
+    "Arial"
+  ],
+  "line_spacing_ratio": 0.12,
+  "font_fill_ratio": 0.92,
+  "min_shrink_ratio": 0.25,
+  "lines": [
+    { "key": "drug_name", "weight": 1.0, "bold": true },
+    { "key": "usage_name", "weight": 0.68, "bold": false },
+    { "key": "dose_line", "weight": 0.66, "bold": false },
+    { "key": "total_line", "weight": 0.75, "bold": true }
+  ],
+  "preview_border": true,
+  "printer_name": "",
+  "use_custom_page_size": true,
+  "full_page": true,
+  "autocomplete_max_results": 200,
+  "autocomplete_popup_rows": 10
+}
