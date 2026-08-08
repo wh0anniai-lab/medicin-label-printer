@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 from typing import Optional
 
-from PySide6.QtCore import QRegularExpression, Qt
+from PySide6.QtCore import QEvent, QRegularExpression, Qt
 from PySide6.QtGui import QAction, QIntValidator, QKeySequence, QRegularExpressionValidator
 from PySide6.QtWidgets import (
     QFormLayout,
@@ -28,22 +28,23 @@ from PySide6.QtWidgets import (
 )
 
 from .. import paths
-from ..models.label_data import LabelData, validate
+from ..models.label_data import DOSE_UNIT, LabelData, validate
 from ..render.label_renderer import LabelRenderer
 from ..services.data_store import DataStore
 from ..services.excel_loader import find_excel_files
 from ..services.print_service import PrintService
 from ..services.settings_service import SettingsService
 from ..utils.number_utils import format_number
-from ..utils.text_utils import collapse_spaces, split_amount_and_unit
+from ..utils.text_utils import collapse_spaces
 from .autocomplete_widget import AutoCompleteLineEdit
+from .dose_count_dialog import ask_daily_dose_count
 from .label_preview import LabelPreview
 from .print_settings_dialog import PrintSettingsDialog
 
 log = logging.getLogger(__name__)
 
-#: 숫자로 시작하고 뒤에 단위 텍스트가 붙는 형식만 허용
-DOSE_PATTERN = r"^\d{0,6}(\.\d{0,3})?\s?[A-Za-z가-힣]{0,10}$"
+#: v0.2 §12 — 1회 복용량은 숫자(정수/소수)만 허용한다.
+DOSE_PATTERN = r"^\d{0,6}(\.\d{0,3})?$"
 
 APP_TITLE = "통조제 라벨 출력"
 
@@ -55,6 +56,9 @@ class MainWindow(QMainWindow):
         self.store = store
         self.renderer = LabelRenderer(settings)
         self.print_service = PrintService(settings, self.renderer)
+
+        #: v0.2 §35 — 선택된 용법의 용법코드에서 결정된다. None 이면 미확정.
+        self.daily_dose_count: Optional[int] = None
 
         self.setWindowTitle(APP_TITLE)
         self.resize(940, 720)
@@ -92,16 +96,19 @@ class MainWindow(QMainWindow):
 
         root.addLayout(self._build_buttons())
 
-        # Tab 순서: 용법 -> 약품 -> 1회 복용량 -> 총 복용 일수 -> 인쇄
+        # Tab 순서 (v0.2 §2): 약품 -> 용법 -> 1회 복용량 -> 총 복용 일수 -> 인쇄
         # (모든 위젯이 같은 창에 붙은 뒤에 지정해야 한다)
         for first, second in (
-            (self.usage_edit, self.drug_edit),
-            (self.drug_edit, self.dose_edit),
+            (self.drug_edit, self.usage_edit),
+            (self.usage_edit, self.dose_edit),
             (self.dose_edit, self.days_edit),
             (self.days_edit, self.print_button),
         ):
             self.setTabOrder(first, second)
-        self.usage_edit.setFocus()
+        # 입력 폼(QGroupBox) 과 버튼 영역은 부모가 달라 setTabOrder 만으로는
+        # '총 복용 일수 -> 인쇄' 이동이 보장되지 않는다. 마지막 칸만 직접 처리한다.
+        self.days_edit.installEventFilter(self)
+        self.drug_edit.setFocus()
 
     def _build_header(self) -> QWidget:
         frame = QFrame()
@@ -121,63 +128,70 @@ class MainWindow(QMainWindow):
         return frame
 
     def _build_form(self) -> QWidget:
+        """입력 순서 (v0.2 §2): Drug -> Usage -> Dose -> Days.
+
+        각 검색 입력창 바로 아래에 후보 목록 영역을 배치한다 (v0.2 §4).
+        후보 목록은 팝업 윈도우가 아니라 이 레이아웃 안의 자식 위젯이므로
+        표시되어도 입력창의 키보드 포커스를 가져가지 않는다.
+        """
         box = QGroupBox("입력")
         form = QGridLayout(box)
         form.setHorizontalSpacing(10)
-        form.setVerticalSpacing(8)
+        form.setVerticalSpacing(6)
 
         max_results = self.settings.get_int("autocomplete_max_results", 200)
-        popup_rows = self.settings.get_int("autocomplete_popup_rows", 10)
+        visible_rows = self.settings.get_int("autocomplete_popup_rows", 8)
 
-        # 1) 용법
-        self.usage_edit = AutoCompleteLineEdit(max_results=max_results, popup_rows=popup_rows)
-        self.usage_edit.setPlaceholderText("용법명 또는 용법코드로 검색 (예: 직후, 1BI)")
-        self.usage_state = QLabel("미선택")
-        self.usage_edit.itemSelected.connect(self._on_usage_selected)
-        self.usage_edit.selectionCleared.connect(self._on_usage_cleared)
-        self.usage_edit.returnPressed.connect(lambda: self.drug_edit.setFocus())
-        form.addWidget(QLabel("용법"), 0, 0)
-        form.addWidget(self.usage_edit, 0, 1)
-        form.addWidget(self.usage_state, 0, 2)
-
-        # 2) 약품
-        self.drug_edit = AutoCompleteLineEdit(max_results=max_results, popup_rows=popup_rows)
+        # 1) 약품 (Drug Input)
+        self.drug_edit = AutoCompleteLineEdit(max_results=max_results, visible_rows=visible_rows)
         self.drug_edit.setPlaceholderText("약품 한글명 또는 약품코드로 검색 (예: 시럽, 7PAX)")
         self.drug_state = QLabel("미선택")
         self.drug_edit.itemSelected.connect(self._on_drug_selected)
         self.drug_edit.selectionCleared.connect(self._on_drug_cleared)
-        self.drug_edit.returnPressed.connect(lambda: self.dose_edit.setFocus())
-        form.addWidget(QLabel("약품"), 1, 0)
-        form.addWidget(self.drug_edit, 1, 1)
-        form.addWidget(self.drug_state, 1, 2)
+        self.drug_edit.returnPressed.connect(self._on_drug_return)
+        form.addWidget(QLabel("약품"), 0, 0)
+        form.addWidget(self.drug_edit, 0, 1)
+        form.addWidget(self.drug_state, 0, 2)
+        form.addWidget(self.drug_edit.suggestion_list, 1, 1)
 
-        # 3) 1회 복용량
+        # 2) 용법 (Usage Input)
+        self.usage_edit = AutoCompleteLineEdit(max_results=max_results, visible_rows=visible_rows)
+        self.usage_edit.setPlaceholderText("용법명 또는 용법코드로 검색 (예: 직후, 1BI)")
+        self.usage_state = QLabel("미선택")
+        self.usage_edit.itemSelected.connect(self._on_usage_selected)
+        self.usage_edit.selectionCleared.connect(self._on_usage_cleared)
+        self.usage_edit.returnPressed.connect(self._on_usage_return)
+        form.addWidget(QLabel("용법"), 2, 0)
+        form.addWidget(self.usage_edit, 2, 1)
+        form.addWidget(self.usage_state, 2, 2)
+        form.addWidget(self.usage_edit.suggestion_list, 3, 1)
+
+        # 3) 1회 복용량 (Dose Input) — v0.2 §12: 숫자만 허용
         self.dose_edit = QLineEdit()
-        self.dose_edit.setPlaceholderText("예: 2정, 15ml, 0.5정")
+        self.dose_edit.setPlaceholderText("숫자만 입력 (예: 1, 2, 0.5)")
         self.dose_edit.setValidator(
             QRegularExpressionValidator(QRegularExpression(DOSE_PATTERN), self.dose_edit)
         )
         self.dose_edit.textChanged.connect(self._update_preview)
         self.dose_edit.returnPressed.connect(lambda: self.days_edit.setFocus())
-        form.addWidget(QLabel("1회 복용량"), 2, 0)
-        form.addWidget(self.dose_edit, 2, 1)
-        self.dose_hint = QLabel("숫자 + 단위")
+        form.addWidget(QLabel("1회 복용량"), 4, 0)
+        form.addWidget(self.dose_edit, 4, 1)
+        self.dose_hint = QLabel("정")
         self.dose_hint.setStyleSheet("color:#777;")
-        form.addWidget(self.dose_hint, 2, 2)
+        form.addWidget(self.dose_hint, 4, 2)
 
-        # 4) 총 복용 일수
-        days_row = QWidget()
-        days_layout = QHBoxLayout(days_row)
-        days_layout.setContentsMargins(0, 0, 0, 0)
+        # 4) 총 복용 일수 (Days Input)
+        # 입력창을 별도 컨테이너로 감싸지 않는다 — 감싸면 Tab 순서 지정이 적용되지 않는다.
         self.days_edit = QLineEdit()
         self.days_edit.setPlaceholderText("예: 35")
         self.days_edit.setValidator(QIntValidator(1, 99999, self.days_edit))
         self.days_edit.textChanged.connect(self._update_preview)
         self.days_edit.returnPressed.connect(self.on_print)
-        days_layout.addWidget(self.days_edit)
-        days_layout.addWidget(QLabel("일"))
-        form.addWidget(QLabel("총 복용 일수"), 3, 0)
-        form.addWidget(days_row, 3, 1)
+        form.addWidget(QLabel("총 복용 일수"), 5, 0)
+        form.addWidget(self.days_edit, 5, 1)
+        self.days_unit_label = QLabel("일")
+        self.days_unit_label.setStyleSheet("color:#777;")
+        form.addWidget(self.days_unit_label, 5, 2)
 
         form.setColumnStretch(1, 1)
 
@@ -187,13 +201,20 @@ class MainWindow(QMainWindow):
 
         return box
 
+    def _on_drug_return(self) -> None:
+        """후보를 고르지 않은 채 Enter → 다음 입력창(용법)으로 이동."""
+        self.usage_edit.setFocus()
+
+    def _on_usage_return(self) -> None:
+        self.dose_edit.setFocus()
+
     def _build_calc_box(self) -> QWidget:
         box = QGroupBox("계산 정보")
         layout = QFormLayout(box)
         self.daily_label = QLabel("")
         self.total_label = QLabel("-")
         self.total_label.setStyleSheet("font-weight: bold; font-size: 15px;")
-        layout.addRow("하루 복용 횟수", self.daily_label)
+        layout.addRow("1일 복용 횟수", self.daily_label)
         layout.addRow("계산된 총수량", self.total_label)
         return box
 
@@ -250,6 +271,7 @@ class MainWindow(QMainWindow):
         self.drug_edit.set_index(self.store.drug_index)
         self.usage_edit.reset()
         self.drug_edit.reset()
+        self.daily_dose_count = None
 
         self.status_label.setText(status.summary())
         self.status_label.setStyleSheet("color: #b3261e;" if status.errors else "color: #2e7d32;")
@@ -299,13 +321,38 @@ class MainWindow(QMainWindow):
     # 선택 상태
     # ==================================================================
     def _on_usage_selected(self, item) -> None:
+        """용법이 선택되면 용법코드로 1일 복용 횟수를 다시 결정한다 (v0.2 §19)."""
         self.usage_state.setText("선택됨 [{}]".format(item.usage_code))
         self.usage_state.setStyleSheet("color:#2e7d32;")
+
+        # 1) 기존 값 초기화
+        self.daily_dose_count = None
+        # 2) 새 용법코드 분석
+        auto = item.auto_daily_dose_count
+        if auto is not None:
+            # 3) 첫 문자가 숫자 -> 자동 설정
+            self.daily_dose_count = auto
+            log.info("1일 복용 횟수 자동 결정: code=%s -> %d", item.usage_code, auto)
+        else:
+            # 4) 숫자가 아님 -> 사용자에게 입력 요청
+            log.info("1일 복용 횟수 자동 결정 불가: code=%s", item.usage_code)
+            entered = ask_daily_dose_count(
+                usage_code=item.usage_code, usage_name=item.usage_name, parent=self
+            )
+            if entered is None:
+                # 취소: 임의의 기본값을 넣지 않는다 (v0.2 §18)
+                log.info("1일 복용 횟수 입력 취소 (미확정 유지)")
+            else:
+                self.daily_dose_count = entered
+                log.info("1일 복용 횟수 사용자 입력: %d", entered)
+
         self._update_preview()
 
     def _on_usage_cleared(self) -> None:
+        """용법 선택이 풀리면 1일 복용 횟수도 함께 해제한다 (v0.2 §36)."""
         self.usage_state.setText("미선택")
         self.usage_state.setStyleSheet("color:#b3261e;")
+        self.daily_dose_count = None
         self._update_preview()
 
     def _on_drug_selected(self, item) -> None:
@@ -318,25 +365,44 @@ class MainWindow(QMainWindow):
         self.drug_state.setStyleSheet("color:#b3261e;")
         self._update_preview()
 
+    def ask_daily_dose_count_again(self) -> None:
+        """미확정 상태에서 사용자가 다시 입력하고 싶을 때 사용."""
+        usage = self.usage_edit.selected_item
+        if usage is None:
+            return
+        entered = ask_daily_dose_count(
+            usage_code=usage.usage_code, usage_name=usage.usage_name, parent=self
+        )
+        if entered is not None:
+            self.daily_dose_count = entered
+            self._update_preview()
+
     # ==================================================================
     # 미리보기 / 검증
     # ==================================================================
     def current_label_data(self) -> LabelData:
         usage = self.usage_edit.selected_item
         drug = self.drug_edit.selected_item
-        amount, unit = split_amount_and_unit(self.dose_edit.text())
         return LabelData(
-            drug_name=drug.label_text if drug else "",
+            drug_name=drug.drug_name if drug else "",
             usage_name=usage.label_text if usage else "",
-            dose_amount=amount,
-            dose_unit=unit,
+            dose=collapse_spaces(self.dose_edit.text()),
             days=collapse_spaces(self.days_edit.text()),
-            daily_dose_count=self.settings.get_int("daily_dose_count", 3),
+            daily_dose_count=self.daily_dose_count,
+            drug_wrap_length=self.settings.get_int("drug_name_wrap_length", 11),
         )
 
     def _update_preview(self) -> None:
-        daily = self.settings.get_int("daily_dose_count", 3)
-        self.daily_label.setText("{}회".format(daily))
+        if self.daily_dose_count is None:
+            if self.usage_edit.has_selection():
+                self.daily_label.setText("미확정 — 1일 복용 횟수를 입력해 주세요")
+                self.daily_label.setStyleSheet("color:#b3261e;")
+            else:
+                self.daily_label.setText("-")
+                self.daily_label.setStyleSheet("color:#777;")
+        else:
+            self.daily_label.setText("{}회".format(self.daily_dose_count))
+            self.daily_label.setStyleSheet("color:#2e7d32;")
 
         data = self.current_label_data()
         self.preview.set_data(data)
@@ -346,12 +412,12 @@ class MainWindow(QMainWindow):
             self.total_label.setText("-")
         else:
             self.total_label.setText(
-                "{} x {}회 x {} = {}{}".format(
-                    data.days or "?",
-                    daily,
-                    format_number(data.dose_amount) or "?",
+                "{}일 x {}회 x {} = {}{}".format(
+                    data.days,
+                    self.daily_dose_count,
+                    format_number(data.dose),
                     data.total_quantity_text(),
-                    data.dose_unit,
+                    DOSE_UNIT,
                 )
             )
 
@@ -360,12 +426,10 @@ class MainWindow(QMainWindow):
         self.message_label.setText("· " + "\n· ".join(errors) if errors else "")
 
     def _validate(self, data: LabelData):
-        amount, _unit = split_amount_and_unit(self.dose_edit.text())
         return validate(
-            usage_selected=self.usage_edit.has_selection(),
             drug_selected=self.drug_edit.has_selection(),
+            usage_selected=self.usage_edit.has_selection(),
             dose_text=self.dose_edit.text(),
-            dose_amount=amount,
             days_text=self.days_edit.text(),
             data=data,
             data_loaded=self.store.status.ok,
@@ -402,11 +466,12 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "인쇄할 수 없습니다", result.message)
 
     def on_clear(self) -> None:
-        self.usage_edit.reset()
         self.drug_edit.reset()
+        self.usage_edit.reset()
         self.dose_edit.clear()
         self.days_edit.clear()
-        self.usage_edit.setFocus()
+        self.daily_dose_count = None
+        self.drug_edit.setFocus()
         self._update_preview()
 
     def on_print_settings(self) -> None:
@@ -432,10 +497,25 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "폴더 위치", str(folder))
 
     # ==================================================================
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802
+        """총 복용 일수에서 Tab 을 누르면 인쇄 버튼으로 이동한다 (v0.2 §2)."""
+        if watched is self.days_edit and event.type() == QEvent.KeyPress:
+            if (
+                event.key() == Qt.Key_Tab
+                and event.modifiers() == Qt.NoModifier
+                and self.print_button.isEnabled()  # 비활성 버튼은 포커스를 받을 수 없다
+            ):
+                self.print_button.setFocus(Qt.TabFocusReason)
+                return True
+            if event.key() == Qt.Key_Backtab:
+                self.dose_edit.setFocus(Qt.BacktabFocusReason)
+                return True
+        return super().eventFilter(watched, event)
+
     def keyPressEvent(self, event) -> None:  # noqa: N802
         if event.key() == Qt.Key_Escape:
-            self.usage_edit.hide_popup()
-            self.drug_edit.hide_popup()
+            self.drug_edit.hide_list()
+            self.usage_edit.hide_list()
             event.accept()
             return
         super().keyPressEvent(event)

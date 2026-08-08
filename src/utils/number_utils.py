@@ -33,9 +33,38 @@ def parse_positive_int(value: object) -> Optional[int]:
     return number if number > 0 else None
 
 
-def calc_total_quantity(days: object, dose_per_time: object, daily_dose_count: object = 3):
-    """총수량 = 총 복용 일수 x 하루 복용 횟수 x 1회 복용량.
+def daily_dose_count_from_usage_code(usage_code: object) -> Optional[int]:
+    """용법코드의 첫 문자로 1일 복용 횟수를 결정한다 (v0.2 §15~16).
 
+    앞뒤 공백을 제거한 뒤 **첫 번째 문자 1개**만 검사한다.
+    문자열 전체를 숫자로 변환하지 않는다.
+
+    >>> daily_dose_count_from_usage_code("3TA")
+    3
+    >>> daily_dose_count_from_usage_code(" 2PC ")
+    2
+    >>> daily_dose_count_from_usage_code("PRN") is None
+    True
+
+    첫 문자가 숫자가 아니거나 0 이면 자동 결정할 수 없으므로 None 을 돌려준다.
+    (호출한 쪽에서 사용자에게 직접 입력을 받아야 한다.)
+    """
+    if usage_code is None:
+        return None
+    text = str(usage_code).strip()
+    if not text:
+        return None
+    first = text[0]
+    if not (first.isascii() and first.isdigit()):
+        return None
+    value = int(first)
+    return value if value > 0 else None
+
+
+def calc_total_quantity(days: object, dose_per_time: object, daily_dose_count: object):
+    """총수량 = 총 복용 일수 x 1일 복용 횟수 x 1회 복용량 (v0.2 §20).
+
+    1일 복용 횟수는 선택된 용법의 용법코드에서 결정되며 고정값이 아니다.
     계산이 불가능하면 None 을 돌려준다 (예외를 던지지 않는다).
     """
     d = parse_decimal(days)

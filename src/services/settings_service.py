@@ -25,7 +25,9 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "offset_x_mm": 0,
     "offset_y_mm": 0,
     "copies": 1,
-    "daily_dose_count": 3,
+    # v0.2: 1일 복용 횟수는 고정값이 아니라 선택된 용법의 용법코드에서 결정된다.
+    #       (설정 항목으로 두지 않는다 — docs/changes/v0.2.md §14)
+    "drug_name_wrap_length": 11,
     "font_family": "Malgun Gothic",
     "font_family_fallbacks": [
         "Malgun Gothic",
@@ -38,11 +40,13 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "line_spacing_ratio": 0.12,
     "font_fill_ratio": 0.92,
     "min_shrink_ratio": 0.25,
+    # v0.2: 용법/1회 복용량/총수량은 반드시 같은 글꼴 크기를 쓰므로 (§30)
+    #       세 항목의 weight 중 가장 작은 값 하나로 묶여 적용된다.
     "lines": [
-        {"key": "drug_name", "weight": 1.0, "bold": True},
-        {"key": "usage_name", "weight": 0.68, "bold": False},
-        {"key": "dose_line", "weight": 0.66, "bold": False},
-        {"key": "total_line", "weight": 0.75, "bold": True},
+        {"key": "drug", "weight": 1.0, "bold": True},
+        {"key": "usage", "weight": 0.68, "bold": False},
+        {"key": "dose", "weight": 0.68, "bold": False},
+        {"key": "total", "weight": 0.68, "bold": True},
     ],
     "preview_border": True,
     "printer_name": "",
@@ -53,7 +57,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
 }
 
 #: 양수여야 하는 항목
-_POSITIVE_KEYS = ("label_width_mm", "label_height_mm", "copies", "daily_dose_count")
+_POSITIVE_KEYS = ("label_width_mm", "label_height_mm", "copies", "drug_name_wrap_length")
 
 
 class SettingsService:
@@ -104,7 +108,7 @@ class SettingsService:
             if value <= 0:
                 log.warning("설정 '%s' 값이 올바르지 않아 기본값을 사용합니다.", key)
                 value = float(DEFAULT_SETTINGS[key])
-            data[key] = int(value) if key in ("copies",) else value
+            data[key] = int(value) if key in ("copies", "drug_name_wrap_length") else value
 
         lines = data.get("lines")
         if not isinstance(lines, list) or len(lines) != 4:

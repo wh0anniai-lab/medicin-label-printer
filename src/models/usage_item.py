@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
+from ..utils.number_utils import daily_dose_count_from_usage_code
 from ..utils.text_utils import collapse_spaces, normalize_search, strip_trailing_dose_word
 
 
@@ -34,5 +35,14 @@ class UsageItem:
 
     @property
     def label_text(self) -> str:
-        """라벨 2행 값: 마지막 '복용' 을 제거한 용법명."""
+        """라벨 용법 줄 값: 마지막 '복용' 을 제거한 용법명."""
         return strip_trailing_dose_word(self.usage_name)
+
+    # --- 1일 복용 횟수 ----------------------------------------------------
+    @property
+    def auto_daily_dose_count(self) -> Optional[int]:
+        """용법코드 첫 문자로 결정한 1일 복용 횟수 (v0.2 §15~16).
+
+        자동으로 결정할 수 없으면 None — 사용자에게 직접 입력받아야 한다.
+        """
+        return daily_dose_count_from_usage_code(self.usage_code)

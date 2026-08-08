@@ -90,11 +90,16 @@ class PrintSettingsDialog(QDialog):
         self.copies_spin.setValue(max(1, settings.get_int("copies", 1)))
         print_form.addRow("기본 매수", self.copies_spin)
 
-        self.daily_spin = QSpinBox()
-        self.daily_spin.setRange(1, 24)
-        self.daily_spin.setValue(max(1, settings.get_int("daily_dose_count", 3)))
-        self.daily_spin.setSuffix(" 회")
-        print_form.addRow("하루 복용 횟수", self.daily_spin)
+        # v0.2: 1일 복용 횟수는 선택된 용법의 용법코드에서 결정되므로 설정 항목이 아니다.
+
+        self.wrap_spin = QSpinBox()
+        self.wrap_spin.setRange(1, 40)
+        self.wrap_spin.setValue(max(1, settings.get_int("drug_name_wrap_length", 11)))
+        self.wrap_spin.setSuffix(" 글자")
+        self.wrap_spin.setToolTip(
+            "'정 ' 앞의 약품명이 이 글자 수 이상이면 뒤쪽 용량을 다음 줄로 내립니다."
+        )
+        print_form.addRow("약품명 줄바꿈 기준", self.wrap_spin)
 
         self.printer_combo = QComboBox()
         self.printer_combo.addItem("(인쇄할 때 선택)", "")
@@ -137,7 +142,7 @@ class PrintSettingsDialog(QDialog):
             "offset_x_mm": self.offset_x.value(),
             "offset_y_mm": self.offset_y.value(),
             "copies": self.copies_spin.value(),
-            "daily_dose_count": self.daily_spin.value(),
+            "drug_name_wrap_length": self.wrap_spin.value(),
             "printer_name": self.printer_combo.currentData() or "",
             "use_custom_page_size": self.custom_page.isChecked(),
             "font_family": self.font_combo.currentText().strip(),

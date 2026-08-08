@@ -107,6 +107,59 @@ def split_amount_and_unit(text: object) -> Tuple[str, str]:
     return (m.group(1), m.group(2).strip())
 
 
+#: 약품명 본체가 이 길이 이상이면 뒤쪽 정보를 다음 줄로 내린다 (v0.2 §24)
+DEFAULT_DRUG_WRAP_LENGTH = 11
+
+#: 약품명 본체의 끝을 판단하는 패턴: '정' 바로 뒤에 공백
+_DRUG_NAME_END_RE = re.compile(r"정\s")
+
+
+def split_drug_name(drug_name: object) -> Tuple[str, str]:
+    """'정' + 공백 이 처음 나타나는 위치로 약품명 본체와 나머지를 나눈다 (v0.2 §23).
+
+    >>> split_drug_name("엔트레스토필름코팅정 50mg")
+    ('엔트레스토필름코팅정', '50mg')
+    >>> split_drug_name("시럽병 100ml")
+    ('시럽병 100ml', '')
+
+    문자열 중간의 '정' 이라도 뒤가 공백이 아니면 끝으로 보지 않는다.
+    패턴이 없으면 (원본, '') 을 돌려준다 — 오류로 처리하지 않는다 (v0.2 §26).
+    """
+    text = collapse_spaces(drug_name)
+    if not text:
+        return ("", "")
+    match = _DRUG_NAME_END_RE.search(text)
+    if not match:
+        return (text, "")
+    # match.start() 는 '정' 의 위치이므로 +1 해야 '정' 까지 포함된다.
+    end = match.start() + 1
+    return (text[:end], text[end:].strip())
+
+
+def drug_display_lines(
+    drug_name: object, wrap_length: int = DEFAULT_DRUG_WRAP_LENGTH
+) -> List[str]:
+    """라벨에 표시할 약품 줄 목록 (1줄 또는 2줄) — 원본 문자열은 수정하지 않는다.
+
+    v0.2 §24: 약품명 본체가 wrap_length 글자 이상이면 나머지를 다음 줄로 내린다.
+    v0.2 §25: 그보다 짧으면 한 줄을 유지한다.
+    v0.2 §26: '정 ' 패턴이 없으면 임의 위치에서 자르지 않고 한 줄로 둔다.
+    """
+    text = collapse_spaces(drug_name)
+    if not text:
+        return [""]
+    head, tail = split_drug_name(text)
+    if not tail:
+        return [text]
+    try:
+        threshold = int(wrap_length)
+    except (TypeError, ValueError):
+        threshold = DEFAULT_DRUG_WRAP_LENGTH
+    if len(head) >= threshold:
+        return [head, tail]
+    return [text]
+
+
 def dedupe_preserve_order(values: List[str]) -> List[str]:
     seen = set()
     out: List[str] = []

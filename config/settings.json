@@ -8,7 +8,7 @@
   "offset_x_mm": 0,
   "offset_y_mm": 0,
   "copies": 1,
-  "daily_dose_count": 3,
+  "drug_name_wrap_length": 10,
   "font_family": "Malgun Gothic",
   "font_family_fallbacks": [
     "Malgun Gothic",
@@ -22,15 +22,15 @@
   "font_fill_ratio": 0.92,
   "min_shrink_ratio": 0.25,
   "lines": [
-    { "key": "drug_name", "weight": 1.0, "bold": true },
-    { "key": "usage_name", "weight": 0.68, "bold": false },
-    { "key": "dose_line", "weight": 0.66, "bold": false },
-    { "key": "total_line", "weight": 0.75, "bold": true }
+    { "key": "drug", "weight": 1.0, "bold": true },
+    { "key": "usage", "weight": 0.68, "bold": false },
+    { "key": "dose", "weight": 0.68, "bold": false },
+    { "key": "total", "weight": 0.68, "bold": true }
   ],
   "preview_border": true,
   "printer_name": "",
   "use_custom_page_size": true,
   "full_page": true,
   "autocomplete_max_results": 200,
-  "autocomplete_popup_rows": 10
+  "autocomplete_popup_rows": 8
 }

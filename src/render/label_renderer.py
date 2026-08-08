@@ -13,12 +13,18 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from typing import List, Optional, Sequence
+from typing import Dict, List, Optional, Sequence, Tuple
 
 from PySide6.QtCore import QRectF
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontMetricsF, QPainter, QPen
 
-from ..models.label_data import LabelData
+from ..models.label_data import (
+    ROLE_DOSE,
+    ROLE_DRUG,
+    ROLE_TOTAL,
+    ROLE_USAGE,
+    LabelData,
+)
 
 log = logging.getLogger(__name__)
 
@@ -120,10 +126,24 @@ class LineLayout:
     baseline: float
     width: float
     squeeze: float = 1.0  # 1.0 미만이면 가로로 눌러서 맞춘 것
+    role: str = ""  # drug / usage / dose / total
+    box_top: float = 0.0  # 이 줄이 차지하는 상자의 위쪽 y
+    box_height: float = 0.0  # 상자 높이 (줄 간격 계산의 기준)
+
+    @property
+    def box_bottom(self) -> float:
+        return self.box_top + self.box_height
 
 
 class LabelRenderer:
-    """설정값을 받아 라벨 4줄을 배치하고 그린다."""
+    """설정값을 받아 라벨을 배치하고 그린다 (v0.2).
+
+    글꼴 크기 규칙
+    --------------
+    - 약품(1~2줄) : 하나의 공통 크기, Bold, 폭에 맞춰 자동 축소 (§27~29)
+    - 용법/1회 복용량/총수량 : 하나의 공통 크기, 총수량만 Bold (§30)
+    - 모든 줄 : 동일한 줄 간격, 라벨 가로 중앙 정렬 (§31~32)
+    """
 
     def __init__(self, settings) -> None:
         self.settings = settings
@@ -136,16 +156,29 @@ class LabelRenderer:
         self.font_family = resolve_font_family(self.settings.font_candidates())
 
     # ------------------------------------------------------------------
-    def _line_configs(self) -> List[dict]:
-        lines = self.settings.get("lines") or []
-        if len(lines) != 4:
-            lines = [
-                {"weight": 1.0, "bold": True},
-                {"weight": 0.68, "bold": False},
-                {"weight": 0.66, "bold": False},
-                {"weight": 0.75, "bold": True},
-            ]
-        return lines
+    def _line_configs(self) -> Dict[str, dict]:
+        """역할별 설정 (weight / bold). settings.json 의 lines 4개 항목을 쓴다."""
+        defaults = {
+            ROLE_DRUG: {"weight": 1.0, "bold": True},
+            ROLE_USAGE: {"weight": 0.68, "bold": False},
+            ROLE_DOSE: {"weight": 0.68, "bold": False},
+            ROLE_TOTAL: {"weight": 0.68, "bold": True},
+        }
+        configured = self.settings.get("lines") or []
+        if not isinstance(configured, list) or len(configured) != 4:
+            return defaults
+
+        result = {}
+        for role, entry in zip((ROLE_DRUG, ROLE_USAGE, ROLE_DOSE, ROLE_TOTAL), configured):
+            base = dict(defaults[role])
+            if isinstance(entry, dict):
+                try:
+                    base["weight"] = max(0.05, float(entry.get("weight", base["weight"])))
+                except (TypeError, ValueError):
+                    pass
+                base["bold"] = bool(entry.get("bold", base["bold"]))
+            result[role] = base
+        return result
 
     def _make_font(self, pixel_size: int, bold: bool) -> QFont:
         font = QFont(self.font_family)
@@ -155,63 +188,155 @@ class LabelRenderer:
         return font
 
     # ------------------------------------------------------------------
+    def _fit_group_size(
+        self, base_size: int, entries: Sequence[Tuple[str, bool]], available: float
+    ) -> int:
+        """한 그룹의 모든 줄이 available 폭에 들어가는 **공통** 글꼴 크기를 찾는다.
+
+        entries 는 (텍스트, bold) 목록. 가장 넓은 줄을 기준으로 축소하므로
+        그룹 안의 줄들은 항상 같은 크기를 갖는다 (v0.2 §29~30).
+        """
+        texts = [(text, bold) for text, bold in entries if text]
+        if not texts or available <= 0:
+            return max(1, base_size)
+
+        min_ratio = self.settings.get_float("min_shrink_ratio", 0.25)
+        min_size = max(1, int(round(base_size * min_ratio)))
+        size = max(1, base_size)
+
+        def widest(current_size: int) -> float:
+            return max(
+                QFontMetricsF(self._make_font(current_size, bold)).horizontalAdvance(text)
+                for text, bold in texts
+            )
+
+        width = widest(size)
+        for _ in range(6):
+            if width <= available or size <= min_size:
+                break
+            scale = available / width
+            new_size = max(min_size, int(size * scale))
+            if new_size >= size:
+                new_size = size - 1
+            size = max(min_size, new_size)
+            width = widest(size)
+        return size
+
+    # ------------------------------------------------------------------
     def layout(self, data: LabelData) -> List[LineLayout]:
-        """논리 좌표계에서 4줄의 글꼴/위치를 계산한다."""
+        """논리 좌표계에서 각 줄의 글꼴/위치를 계산한다.
+
+        약품이 두 줄이면 전체 줄 수는 5줄이 되지만,
+        줄 간격은 모든 줄에서 동일하게 유지된다 (v0.2 §31).
+        """
         content = self.geometry.logical_content_rect()
         configs = self._line_configs()
-        texts = data.lines()
+        display = data.display_lines()
+        if not display:
+            return []
 
-        weights = [float(cfg.get("weight", 1.0)) for cfg in configs]
         spacing_ratio = self.settings.get_float("line_spacing_ratio", 0.12)
         fill_ratio = self.settings.get_float("font_fill_ratio", 0.92)
-        min_ratio = self.settings.get_float("min_shrink_ratio", 0.45)
 
-        total_weight = sum(weights) + spacing_ratio * (len(weights) - 1)
+        drug_weight = float(configs[ROLE_DRUG]["weight"])
+        # 용법 / 1회 복용량 / 총수량 은 반드시 같은 크기를 쓰므로 (v0.2 §30)
+        # 세 항목 중 가장 작은 weight 하나로 묶는다.
+        body_weight = min(
+            float(configs[ROLE_USAGE]["weight"]),
+            float(configs[ROLE_DOSE]["weight"]),
+            float(configs[ROLE_TOTAL]["weight"]),
+        )
+
+        weights = [drug_weight if line.role == ROLE_DRUG else body_weight for line in display]
+        gaps = max(0, len(display) - 1)
+        total_weight = sum(weights) + spacing_ratio * gaps
         if total_weight <= 0:
             total_weight = 1.0
         unit = content.height() / total_weight
 
+        # --- 그룹별 공통 글꼴 크기 ---------------------------------------
+        drug_entries = [
+            (line.text, bool(configs[ROLE_DRUG]["bold"]))
+            for line in display
+            if line.role == ROLE_DRUG
+        ]
+        body_entries = [
+            (line.text, bool(configs[line.role]["bold"]))
+            for line in display
+            if line.role != ROLE_DRUG
+        ]
+        drug_size = self._fit_group_size(
+            max(1, int(round(unit * drug_weight * fill_ratio))), drug_entries, content.width()
+        )
+        body_size = self._fit_group_size(
+            max(1, int(round(unit * body_weight * fill_ratio))), body_entries, content.width()
+        )
+
+        # --- 배치 --------------------------------------------------------
+        # 글꼴이 폭에 맞춰 축소될 수 있으므로, 줄 높이는 weight 가 아니라
+        # 실제 글꼴 높이(ascent+descent)로 잡고 남는 세로 공간을 균등 분배한다.
+        # 그래야 약품이 두 줄일 때도 모든 줄 간격이 눈으로 같아진다 (v0.2 §31).
+        # (weights / spacing_ratio 는 위에서 글꼴 기준 크기를 정하는 데 쓰였다.)
+
+        def build_fonts(drug_px: int, body_px: int):
+            fonts = []
+            for line in display:
+                bold = bool(configs[line.role]["bold"])
+                size = drug_px if line.role == ROLE_DRUG else body_px
+                fonts.append(self._make_font(size, bold))
+            return fonts
+
+        fonts = build_fonts(drug_size, body_size)
+        heights = [QFontMetricsF(font).height() for font in fonts]
+
+        total_height = sum(heights)
+        if total_height > content.height() and total_height > 0:
+            # 줄 수가 늘어 세로가 모자라면 두 그룹을 같은 비율로 줄인다.
+            shrink = content.height() / total_height
+            drug_size = max(1, int(drug_size * shrink))
+            body_size = max(1, int(body_size * shrink))
+            fonts = build_fonts(drug_size, body_size)
+            heights = [QFontMetricsF(font).height() for font in fonts]
+            total_height = sum(heights)
+
+        gaps_count = max(1, len(display) - 1)
+        line_gap = max(0.0, (content.height() - total_height) / gaps_count)
+
         layouts: List[LineLayout] = []
         y = content.top()
-        for index, (text, cfg, weight) in enumerate(zip(texts, configs, weights)):
-            box_height = unit * weight
-            base_size = max(1, int(round(box_height * fill_ratio)))
-            bold = bool(cfg.get("bold", False))
+        for index, line in enumerate(display):
+            font = fonts[index]
+            metrics = QFontMetricsF(font)
+            box_height = heights[index]
 
-            font = self._make_font(base_size, bold)
             width = 0.0
             squeeze = 1.0
-            if text:
-                metrics = QFontMetricsF(font)
-                width = metrics.horizontalAdvance(text)
-                min_size = max(1, int(round(base_size * min_ratio)))
-                # 폭을 넘으면 글꼴을 비례해서 줄인다 (최대 4회 반복 보정)
-                size = base_size
-                for _ in range(4):
-                    if width <= content.width() or size <= min_size:
-                        break
-                    scale = content.width() / width
-                    size = max(min_size, int(size * scale))
-                    font = self._make_font(size, bold)
-                    metrics = QFontMetricsF(font)
-                    width = metrics.horizontalAdvance(text)
+            if line.text:
+                width = metrics.horizontalAdvance(line.text)
                 if width > content.width() and width > 0:
-                    # 최소 크기로도 넘치면 가로로만 눌러서 반드시 라벨 안에 넣는다.
+                    # 최소 크기로도 넘치는 예외적인 문자열은 가로로만 눌러 넣는다.
                     squeeze = content.width() / width
-            metrics = QFontMetricsF(font)
-            ascent = metrics.ascent()
-            descent = metrics.descent()
-            text_height = ascent + descent
-            baseline = y + (box_height - text_height) / 2.0 + ascent
+
+            baseline = y + metrics.ascent()
             drawn_width = width * squeeze
             x = content.left() + (content.width() - drawn_width) / 2.0
 
             layouts.append(
-                LineLayout(text=text, font=font, x=x, baseline=baseline, width=drawn_width, squeeze=squeeze)
+                LineLayout(
+                    text=line.text,
+                    font=font,
+                    x=x,
+                    baseline=baseline,
+                    width=drawn_width,
+                    squeeze=squeeze,
+                    role=line.role,
+                    box_top=y,
+                    box_height=box_height,
+                )
             )
             y += box_height
-            if index < len(weights) - 1:
-                y += unit * spacing_ratio
+            if index < len(display) - 1:
+                y += line_gap
 
         return layouts
 
