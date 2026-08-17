@@ -16,7 +16,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PySide6")
 
 from openpyxl import Workbook  # noqa: E402
-from PySide6.QtCore import Qt  # noqa: E402
+from PySide6.QtCore import QPoint, QRect, Qt  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
@@ -79,6 +79,12 @@ def window(qt_app, tmp_path):
 # ---------------------------------------------------------------------------
 # 도우미
 # ---------------------------------------------------------------------------
+def _window_rect(window, widget) -> QRect:
+    """위젯의 사각형을 메인 창 좌표계로 변환한다 (부모가 서로 달라도 비교 가능)."""
+    top_left = widget.mapTo(window, QPoint(0, 0))
+    return QRect(top_left, widget.size())
+
+
 def type_query(edit, text: str) -> None:
     """사용자가 직접 입력한 것과 같은 상태를 만든다 (한글은 QTest 로 못 친다)."""
     edit.setFocus()
@@ -161,16 +167,97 @@ def test_suggestion_list_is_not_a_popup_window(window):
 
 
 def test_suggestion_list_is_placed_below_its_input(window):
-    """v0.2 §4: 후보 목록이 입력창을 덮지 않고 아래에 배치된다."""
-    for edit in (window.drug_edit, window.usage_edit):
-        type_query(edit, "정")
-        if not edit.list_visible():
-            continue
+    """v0.2 §4 / v0.2.1 §7: 후보 목록이 입력창 바로 아래에서 시작한다."""
+    for edit, query in ((window.drug_edit, "정"), (window.usage_edit, "직후")):
+        type_query(edit, query)
+        assert edit.list_visible() is True
         suggestions = edit.suggestion_list
         assert suggestions.parent() is not None
-        edit_bottom = edit.mapTo(window, edit.rect().bottomLeft()).y()
-        list_top = suggestions.mapTo(window, suggestions.rect().topLeft()).y()
-        assert list_top >= edit_bottom - 1
+        edit_rect = _window_rect(window, edit)
+        list_rect = _window_rect(window, suggestions)
+        # popup_y = input_bottom, popup_x = input_left
+        assert list_rect.top() == pytest.approx(edit_rect.bottom(), abs=2)
+        assert list_rect.left() == edit_rect.left()
+        # 현재 입력창 자체는 절대 덮지 않는다
+        assert not list_rect.intersects(edit_rect)
+
+
+def test_suggestion_list_is_an_overlay_not_a_layout_row(window):
+    """v0.2.1: 목록이 레이아웃에 들어가면 다른 입력창을 아래로 밀어낸다.
+
+    오버레이여야 아래 입력창 위에 겹쳐 그려진다.
+    """
+    edit = window.drug_edit
+    before = _window_rect(window, window.usage_edit)
+    type_query(edit, "정")
+    after = _window_rect(window, window.usage_edit)
+    # 목록이 떠도 다른 입력창 위치가 움직이지 않는다
+    assert after.top() == before.top()
+    # 레이아웃에 등록되어 있지 않다
+    assert window.centralWidget().layout().indexOf(edit.suggestion_list) == -1
+
+
+def test_suggestion_list_overlaps_and_is_above_other_inputs(window):
+    """v0.2.1 §1/§8: 아래쪽 입력창과 겹치며, 그 위에 렌더링된다."""
+    edit = window.drug_edit
+    type_query(edit, "정")
+    list_rect = _window_rect(window, edit.suggestion_list)
+
+    covered = [
+        other
+        for other in (window.usage_edit, window.dose_edit, window.days_edit)
+        if list_rect.intersects(_window_rect(window, other))
+    ]
+    assert covered, "후보 목록이 아래쪽 입력창과 전혀 겹치지 않습니다"
+
+    # 같은 부모 안의 형제 중 가장 뒤(=가장 위) 에 있어야 가려지지 않는다.
+    suggestions = edit.suggestion_list
+    siblings = [c for c in suggestions.parent().children() if c.isWidgetType()]
+    assert siblings[-1] is suggestions
+
+
+def test_both_suggestion_lists_are_never_visible_together(window):
+    """v0.2.1 §9: 팝업은 한 번에 하나만 뜬다."""
+    type_query(window.drug_edit, "정")
+    assert window.drug_edit.list_visible() is True
+
+    window.usage_edit.setFocus()
+    QApplication.processEvents()
+    assert window.drug_edit.list_visible() is False
+
+    type_query(window.usage_edit, "직후")
+    assert window.usage_edit.list_visible() is True
+    assert window.drug_edit.list_visible() is False
+
+
+def test_overlay_follows_input_when_window_is_resized(window):
+    """창 크기가 바뀌어도 목록이 입력창 아래에 붙어 있어야 한다."""
+    edit = window.drug_edit
+    type_query(edit, "정")
+    window.resize(1100, 780)
+    QApplication.processEvents()
+    QTest.qWait(50)
+    edit_rect = _window_rect(window, edit)
+    list_rect = _window_rect(window, edit.suggestion_list)
+    assert list_rect.top() == pytest.approx(edit_rect.bottom(), abs=2)
+    assert list_rect.left() == edit_rect.left()
+    assert list_rect.width() == edit_rect.width()
+
+
+def test_zorder_fix_does_not_touch_focus(window):
+    """v0.2.1 §5: z-order 를 올리려고 목록에 포커스를 주면 안 된다."""
+    edit = window.drug_edit
+    edit.setFocus()
+    type_query(edit, "정")
+    assert QApplication.focusWidget() is edit
+    assert edit.suggestion_list.hasFocus() is False
+    assert edit.suggestion_list.focusPolicy() == Qt.NoFocus
+    # ↓ 로 후보를 이동해도 포커스는 그대로
+    QTest.keyClick(edit, Qt.Key_Down)
+    QTest.keyClick(edit, Qt.Key_Down)
+    QApplication.processEvents()
+    assert QApplication.focusWidget() is edit
+    assert edit.has_highlighted_candidate() is True
 
 
 def test_focus_stays_in_input_while_list_is_shown(window):

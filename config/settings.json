@@ -1,14 +1,14 @@
 {
-  "label_width_mm": 45,
-  "label_height_mm": 34,
-  "margin_top_mm": 2,
-  "margin_right_mm": 2,
-  "margin_bottom_mm": 2,
-  "margin_left_mm": 2,
-  "offset_x_mm": 0,
-  "offset_y_mm": 0,
+  "label_width_mm": 45.0,
+  "label_height_mm": 34.0,
+  "margin_top_mm": 2.0,
+  "margin_right_mm": 2.0,
+  "margin_bottom_mm": 2.0,
+  "margin_left_mm": 2.0,
+  "offset_x_mm": 0.0,
+  "offset_y_mm": 0.0,
   "copies": 1,
-  "drug_name_wrap_length": 10,
+  "drug_name_wrap_length": 9,
   "font_family": "Malgun Gothic",
   "font_family_fallbacks": [
     "Malgun Gothic",
@@ -22,10 +22,26 @@
   "font_fill_ratio": 0.92,
   "min_shrink_ratio": 0.25,
   "lines": [
-    { "key": "drug", "weight": 1.0, "bold": true },
-    { "key": "usage", "weight": 0.68, "bold": false },
-    { "key": "dose", "weight": 0.68, "bold": false },
-    { "key": "total", "weight": 0.68, "bold": true }
+    {
+      "key": "drug",
+      "weight": 1.0,
+      "bold": true
+    },
+    {
+      "key": "usage",
+      "weight": 0.68,
+      "bold": false
+    },
+    {
+      "key": "dose",
+      "weight": 0.68,
+      "bold": false
+    },
+    {
+      "key": "total",
+      "weight": 0.68,
+      "bold": true
+    }
   ],
   "preview_border": true,
   "printer_name": "",

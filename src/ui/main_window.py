@@ -28,7 +28,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import paths
-from ..models.label_data import DOSE_UNIT, LabelData, validate
+from ..models.label_data import DOSE_UNIT,DOSE_UNIT_TOTAL, LabelData, validate
 from ..render.label_renderer import LabelRenderer
 from ..services.data_store import DataStore
 from ..services.excel_loader import find_excel_files
@@ -96,6 +96,11 @@ class MainWindow(QMainWindow):
 
         root.addLayout(self._build_buttons())
 
+        # 자동완성 후보 목록은 레이아웃이 아니라 중앙 위젯 위에 겹쳐 그린다 (v0.2.1).
+        # 두 입력창 모두 같은 컴포넌트를 쓰므로 별도 처리가 필요 없다.
+        for edit in (self.drug_edit, self.usage_edit):
+            edit.attach_overlay(central)
+
         # Tab 순서 (v0.2 §2): 약품 -> 용법 -> 1회 복용량 -> 총 복용 일수 -> 인쇄
         # (모든 위젯이 같은 창에 붙은 뒤에 지정해야 한다)
         for first, second in (
@@ -130,9 +135,11 @@ class MainWindow(QMainWindow):
     def _build_form(self) -> QWidget:
         """입력 순서 (v0.2 §2): Drug -> Usage -> Dose -> Days.
 
-        각 검색 입력창 바로 아래에 후보 목록 영역을 배치한다 (v0.2 §4).
-        후보 목록은 팝업 윈도우가 아니라 이 레이아웃 안의 자식 위젯이므로
-        표시되어도 입력창의 키보드 포커스를 가져가지 않는다.
+        각 검색 입력창 바로 아래에 후보 목록이 표시된다 (v0.2 §4).
+        후보 목록은 팝업 윈도우가 아니라 일반 자식 위젯이라
+        표시되어도 입력창의 키보드 포커스를 가져가지 않는다 (v0.2 §5).
+        목록 자체는 레이아웃에 넣지 않고 오버레이로 띄운다 (v0.2.1)
+        — 아래쪽 입력창을 밀어내지 않고 그 위에 그려지도록 하기 위해서다.
         """
         box = QGroupBox("입력")
         form = QGridLayout(box)
@@ -152,7 +159,6 @@ class MainWindow(QMainWindow):
         form.addWidget(QLabel("약품"), 0, 0)
         form.addWidget(self.drug_edit, 0, 1)
         form.addWidget(self.drug_state, 0, 2)
-        form.addWidget(self.drug_edit.suggestion_list, 1, 1)
 
         # 2) 용법 (Usage Input)
         self.usage_edit = AutoCompleteLineEdit(max_results=max_results, visible_rows=visible_rows)
@@ -161,10 +167,9 @@ class MainWindow(QMainWindow):
         self.usage_edit.itemSelected.connect(self._on_usage_selected)
         self.usage_edit.selectionCleared.connect(self._on_usage_cleared)
         self.usage_edit.returnPressed.connect(self._on_usage_return)
-        form.addWidget(QLabel("용법"), 2, 0)
-        form.addWidget(self.usage_edit, 2, 1)
-        form.addWidget(self.usage_state, 2, 2)
-        form.addWidget(self.usage_edit.suggestion_list, 3, 1)
+        form.addWidget(QLabel("용법"), 1, 0)
+        form.addWidget(self.usage_edit, 1, 1)
+        form.addWidget(self.usage_state, 1, 2)
 
         # 3) 1회 복용량 (Dose Input) — v0.2 §12: 숫자만 허용
         self.dose_edit = QLineEdit()
@@ -174,11 +179,11 @@ class MainWindow(QMainWindow):
         )
         self.dose_edit.textChanged.connect(self._update_preview)
         self.dose_edit.returnPressed.connect(lambda: self.days_edit.setFocus())
-        form.addWidget(QLabel("1회 복용량"), 4, 0)
-        form.addWidget(self.dose_edit, 4, 1)
+        form.addWidget(QLabel("1회 복용량"), 2, 0)
+        form.addWidget(self.dose_edit, 2, 1)
         self.dose_hint = QLabel("정")
         self.dose_hint.setStyleSheet("color:#777;")
-        form.addWidget(self.dose_hint, 4, 2)
+        form.addWidget(self.dose_hint, 2, 2)
 
         # 4) 총 복용 일수 (Days Input)
         # 입력창을 별도 컨테이너로 감싸지 않는다 — 감싸면 Tab 순서 지정이 적용되지 않는다.
@@ -187,11 +192,11 @@ class MainWindow(QMainWindow):
         self.days_edit.setValidator(QIntValidator(1, 99999, self.days_edit))
         self.days_edit.textChanged.connect(self._update_preview)
         self.days_edit.returnPressed.connect(self.on_print)
-        form.addWidget(QLabel("총 복용 일수"), 5, 0)
-        form.addWidget(self.days_edit, 5, 1)
+        form.addWidget(QLabel("총 복용 일수"), 3, 0)
+        form.addWidget(self.days_edit, 3, 1)
         self.days_unit_label = QLabel("일")
         self.days_unit_label.setStyleSheet("color:#777;")
-        form.addWidget(self.days_unit_label, 5, 2)
+        form.addWidget(self.days_unit_label, 3, 2)
 
         form.setColumnStretch(1, 1)
 
@@ -417,7 +422,7 @@ class MainWindow(QMainWindow):
                     self.daily_dose_count,
                     format_number(data.dose),
                     data.total_quantity_text(),
-                    DOSE_UNIT,
+                    DOSE_UNIT_TOTAL,
                 )
             )
 

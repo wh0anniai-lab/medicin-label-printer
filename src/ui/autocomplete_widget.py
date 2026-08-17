@@ -30,17 +30,19 @@ from __future__ import annotations
 
 from typing import Any, List, Optional
 
-from PySide6.QtCore import QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QPoint, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QTextDocument
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
+    QFrame,
     QLineEdit,
     QListWidget,
     QListWidgetItem,
     QStyle,
     QStyledItemDelegate,
     QStyleOptionViewItem,
+    QWidget,
 )
 
 from ..services.search_index import SearchIndex
@@ -98,15 +100,19 @@ class _HtmlDelegate(QStyledItemDelegate):
 
 
 class SuggestionList(QListWidget):
-    """입력창 바로 아래에 표시되는 후보 목록.
+    """입력창 바로 아래에 겹쳐서 표시되는 후보 목록.
 
-    포커스를 절대 받지 않는다 — 이것이 v0.2 포커스 버그 수정의 핵심이다.
+    - 포커스를 절대 받지 않는다 — v0.2 포커스 버그 수정의 핵심이다.
+    - 레이아웃에 넣지 않고 오버레이로 직접 배치한다 (v0.2.1).
     """
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         # 윈도우 플래그를 주지 않는다 (Qt.Popup 금지). 일반 자식 위젯으로 둔다.
         self.setFocusPolicy(Qt.NoFocus)
+        # 오버레이이므로 뒤가 비쳐 보이지 않도록 배경을 채운다.
+        self.setAutoFillBackground(True)
+        self.setFrameShape(QFrame.StyledPanel)
         self.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.setSelectionMode(QAbstractItemView.SingleSelection)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
@@ -140,6 +146,8 @@ class AutoCompleteLineEdit(QLineEdit):
 
         self._list = SuggestionList()
         self._list.itemClicked.connect(self._on_item_clicked)
+        #: 후보 목록을 겹쳐 그릴 상위 위젯 (attach_overlay 로 지정)
+        self._overlay_host: Optional[QWidget] = None
 
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
@@ -153,8 +161,19 @@ class AutoCompleteLineEdit(QLineEdit):
     # ------------------------------------------------------------------
     @property
     def suggestion_list(self) -> SuggestionList:
-        """메인 창 레이아웃에 넣을 후보 목록 위젯."""
+        """후보 목록 위젯."""
         return self._list
+
+    def attach_overlay(self, host: QWidget) -> None:
+        """후보 목록을 host 위에 겹쳐 그리도록 붙인다 (레이아웃에 넣지 않는다).
+
+        레이아웃에 넣으면 목록이 나타날 때 다른 입력창을 아래로 밀거나,
+        행 높이를 넘어서면서 형제 위젯 뒤에 가려진다. 오버레이로 두면
+        입력창 바로 아래에서 다른 UI 위에 그려진다.
+        """
+        self._overlay_host = host
+        self._list.setParent(host)
+        self._list.hide()
 
     def set_index(self, index: SearchIndex) -> None:
         self._index = index
@@ -235,12 +254,36 @@ class AutoCompleteLineEdit(QLineEdit):
         self._list.clearSelection()
         self._show_list()
 
-    def _show_list(self) -> None:
+    def _list_height(self) -> int:
+        """후보 개수와 최대 표시 줄 수로 높이를 정한다 (v0.2 정책 그대로)."""
         rows = min(self._visible_rows, self._list.count())
         row_height = self._list.sizeHintForRow(0) if self._list.count() else 22
-        height = rows * max(row_height, 22) + 6
-        self._list.setFixedHeight(int(height))
+        return int(rows * max(row_height, 22) + 6)
+
+    def _position_list(self) -> None:
+        """입력창 바로 아래에 배치하고 형제 위젯보다 앞으로 올린다 (v0.2.1).
+
+        popup_x = 입력창 왼쪽, popup_y = 입력창 아래. 폭은 입력창과 같다.
+        raise_() 로 stacking order 최상단에 두어 아래쪽 입력창에 가려지지 않게 한다.
+        (포커스는 건드리지 않는다 — z-order 와 keyboard focus 는 별개다.)
+        """
+        host = self._overlay_host or self._list.parentWidget()
+        if host is None:
+            return
+        # rect().bottomLeft() 은 y = height-1 이므로 정확히 아래 모서리를 쓴다.
+        origin = self.mapTo(host, QPoint(0, self.height()))
+        height = self._list_height()
+        # 자식 위젯은 부모 밖으로 나가면 잘리므로 호스트 안쪽으로만 그린다.
+        available = host.height() - origin.y()
+        if available > 0:
+            height = min(height, available)
+        self._list.setGeometry(origin.x(), origin.y(), self.width(), max(1, height))
+        self._list.raise_()
+
+    def _show_list(self) -> None:
+        self._position_list()
         self._list.setVisible(True)
+        self._list.raise_()
 
     def hide_list(self) -> None:
         self._list.setCurrentRow(-1)
@@ -347,6 +390,27 @@ class AutoCompleteLineEdit(QLineEdit):
                 new_row = 0
         self._list.setCurrentRow(new_row)
         self._list.scrollToItem(self._list.currentItem())
+
+    # ------------------------------------------------------------------
+    # 오버레이 위치 유지
+    # ------------------------------------------------------------------
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        if self.list_visible():
+            self._position_list()
+
+    def moveEvent(self, event) -> None:  # noqa: N802
+        super().moveEvent(event)
+        if self.list_visible():
+            self._position_list()
+
+    def focusOutEvent(self, event) -> None:  # noqa: N802
+        """다른 입력창으로 포커스가 옮겨가면 목록을 닫는다 (v0.2.1 §9).
+
+        후보 목록은 Qt.NoFocus 라 마우스로 클릭해도 포커스가 빠지지 않는다.
+        """
+        self.hide_list()
+        super().focusOutEvent(event)
 
     # ------------------------------------------------------------------
     def current_candidates(self) -> List[Any]:

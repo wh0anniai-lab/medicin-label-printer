@@ -1,4 +1,3 @@
-cat > .gitignore << 'EOF'
 # Python
 __pycache__/
 *.py[cod]
@@ -13,6 +12,8 @@ env/
 build/
 dist/
 *.spec
+# 단, 직접 작성한 빌드 설정은 저장소에 포함한다 (build_windows.bat 이 사용)
+!label_printer.spec
 
 # IDE / OS
 .DS_Store
@@ -33,4 +34,3 @@ logs/
 
 # Cache
 .cache/
-EOF

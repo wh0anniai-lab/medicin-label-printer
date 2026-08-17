@@ -119,7 +119,7 @@ class PrintService:
         return PrintResult(ok=True, message=warning or "PDF 로 저장했습니다.")
 
     # ------------------------------------------------------------------
-    def print_label(self, data: LabelData, parent=None, show_dialog: bool = True) -> PrintResult:
+    def print_label(self, data: LabelData, parent=None, show_dialog: Optional[bool] = None) -> PrintResult:
         if not available_printers():
             message = (
                 "사용할 수 있는 프린터가 없습니다.\n"
@@ -131,6 +131,16 @@ class PrintService:
         printer = self.create_printer()
         warning = self._apply_page_size(printer)
 
+        configured_printer = str(
+            self.settings.get("printer_name", "") or ""
+        ).strip()
+
+# show_dialog가 명시적으로 전달되지 않은 경우 자동 판단
+        if show_dialog is None:
+            show_dialog = not (
+                configured_printer
+                and configured_printer in available_printers()
+            )   
         if show_dialog:
             dialog = QPrintDialog(printer, parent)
             dialog.setWindowTitle("라벨 인쇄")

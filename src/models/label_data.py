@@ -23,8 +23,8 @@ from ..utils.text_utils import (
 )
 
 #: v0.2 는 1회 복용량/총수량 단위를 '정' 으로 고정한다 (§13, §21).
-DOSE_UNIT = "정"
-
+DOSE_UNIT = "정씩 복용"
+DOSE_UNIT_TOTAL = "정"
 #: 라벨에 실제로 그려지는 줄의 역할
 ROLE_DRUG = "drug"
 ROLE_USAGE = "usage"
@@ -91,7 +91,7 @@ class LabelData:
         total = self.total_quantity_text()
         if not total:
             return ""
-        return "-{}{}-".format(total, DOSE_UNIT)
+        return "-{}{}-".format(total, DOSE_UNIT_TOTAL)
 
     # ------------------------------------------------------------------
     # 라벨 구성
