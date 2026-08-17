@@ -28,6 +28,12 @@ logs/
 *.tmp
 ~$*.xlsx
 
+# 운영 데이터 (기관 약품/용법 마스터) — 저장소에 올리지 않는다.
+# 각 PC 에서 data/usage, data/drugs 폴더에 엑셀을 직접 넣어 사용한다.
+data/usage/*.xlsx
+data/drugs/*.xlsx
+references/*.xlsx
+
 # pytest
 .pytest_cache/
 .coverage
